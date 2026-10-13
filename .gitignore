@@ -20,3 +20,19 @@ profiler/evidence/
 # Transient files written by the development tooling in tools/load-automation.
 tools/load-automation/*.log
 tools/load-automation/recorded-input.txt
+
+# Decompiled game code, produced with ilspycmd while investigating what the game exposes.
+# It is copyrighted and reproducible from the installed assembly in one command, so it is a
+# local reference rather than something to publish.
+_decompiled/
+_decompiled-types.txt
+
+# Throwaway plugins written to answer one question about the running game and then deleted
+# from the game folder. They are diagnostics, not mods, and keeping them beside the real mods
+# would suggest otherwise.
+src/TrFavProbe/
+src/TrGroupProbe/
+src/TrItemDump/
+src/TrLangProbe/
+src/TrRecipeDump/
+src/TrRecipeProbe/
