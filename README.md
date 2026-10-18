@@ -86,6 +86,20 @@ Travellers Rest\Windows\BepInEx\plugins\TravellersRest Translation\translations\
 
 The current loader applies matching entries regardless of which language is selected in the game's settings. The labels files use the game's English localization keys as identifiers, so the selected file replaces matching displayed text even if the game was previously set to another language.
 
+For Arabic, use the included Arabic files:
+
+```ini
+[General]
+TranslationFile = labels.ar.txt
+CategoryLabelsFile = category-labels.ar.txt
+
+[UI]
+UseBuiltInDayStatsTimeUnits = false
+UseRtlTypewriterForArabic = true
+```
+
+When `labels.ar.txt` is selected, the loader automatically applies the game's built-in I2 Arabic shaping and right-to-left formatting. `UseRtlTypewriterForArabic = true` uses an RTL-safe mode that shows completed dialogue immediately, because the game's TextMeshPro and Febucci TextAnimator typewriter paths do not support RTL typing correctly. Set it to `false` to keep the game's default typing animation while retaining RTL text formatting. The game does not mirror every panel layout, and a few hard-coded labels such as `Mods` may remain in English.
+
 ### Day Stats time units and language testing
 
 The Day Stats service-time formatter in the game does not use the existing `hForHours` and `mForMins` localization keys. The mod provides an optional workaround for this.
@@ -242,6 +256,16 @@ python .\scripts\convert-xliff-to-labels.py `
   --input "C:\path\to\I2Loc TravellersRest Localization_bg.xliff" `
   --output ".\translations\labels.bg.txt"
 ```
+
+For the Arabic export, use the same command with the Arabic XLIFF and output name:
+
+```powershell
+python .\scripts\convert-xliff-to-labels.py `
+  --input "C:\path\to\I2Loc TravellersRest Localization_ar.xliff" `
+  --output ".\translations\labels.ar.txt"
+```
+
+The Arabic package also contains `category-labels.ar.txt` for fixed employee-category labels and `time-suffix.ar.txt` as a reference for `hForHours` and `mForMins`. The current loader reads those two time keys from `labels.ar.txt` when `UseBuiltInDayStatsTimeUnits = false`.
 
 The XLIFF converter also excludes duplicate keys, writes all candidates to a `.duplicates.txt` review file, closes remaining unclosed Unity rich-text tags, and continues with the remaining entries. It uses the same optional `.overrides.txt` file next to the output to select a duplicate candidate. A result containing unresolved duplicates is reported as `Verified: false`.
 

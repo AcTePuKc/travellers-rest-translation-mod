@@ -43,6 +43,8 @@ Bulgarian. It is reviewed against the game itself, so wording may change between
 [b]Choosing a language[/b]
 Set [b]TranslationFile[/b] to the file you want, for example [b]labels.bg.txt[/b]. The name must match a file in [b]BepInEx\plugins\TravellersRest Translation\translations[/b].
 
+For Arabic, use [b]labels.ar.txt[/b] and [b]category-labels.ar.txt[/b]. Set [b]UseBuiltInDayStatsTimeUnits=false[/b]. The loader automatically applies the game's I2 Arabic shaping and right-to-left formatting. [b]UseRtlTypewriterForArabic=true[/b] uses an RTL-safe mode that shows completed dialogue immediately, because the game's TextMeshPro and Febucci TextAnimator typewriter paths do not support RTL typing correctly. Set it to [b]false[/b] to keep the default typing animation. The game does not mirror every panel layout, and a few hard-coded labels may remain in English.
+
 The loader applies matching entries whatever language is selected in the game's settings, because the label files are keyed by the game's English localization keys.
 
 Set [b]EnableTranslationOverrides=false[/b] to disable all translation overrides and see the game's own text.

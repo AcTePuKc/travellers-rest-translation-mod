@@ -18,7 +18,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "actepukc.travellersrest.translation";
     public const string PluginName = "Travellers Rest Translation Loader";
-    public const string PluginVersion = "0.1.0";
+    public const string PluginVersion = "0.1.2";
 
     private static readonly Dictionary<string, string> Labels = new Dictionary<string, string>(StringComparer.Ordinal);
     private static readonly Dictionary<string, string> CategoryLabels = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -37,6 +37,10 @@ public sealed class Plugin : BaseUnityPlugin
     private static ConfigEntry<float> tutorialPanelWidthIncrease;
     private static ConfigEntry<string> categoryLabelsFile;
     private static ConfigEntry<bool> useBuiltInDayStatsTimeUnits;
+    private static ConfigEntry<bool> useRtlTypewriterForArabic;
+    private static bool activeTranslationUsesRtlFormatting;
+    private static bool rtlFixLookupComplete;
+    private static Func<string, int, bool, string> rtlFixMethod;
     private static string dumpPath;
     private static string itemDumpPath;
     private static string dialogueDatabaseDumpPath;
@@ -56,6 +60,8 @@ public sealed class Plugin : BaseUnityPlugin
         tutorialPanelWidthIncrease = Config.Bind("UI", "TutorialPanelWidthIncrease", 80f, "Extra width for tutorial popups, without shrinking the text.");
         categoryLabelsFile = Config.Bind("General", "CategoryLabelsFile", "category-labels.bg.txt", "Optional fixed labels for employee category tabs.");
         useBuiltInDayStatsTimeUnits = Config.Bind("UI", "UseBuiltInDayStatsTimeUnits", true, "Read hForHours and mForMins from the game's currently selected language.");
+        useRtlTypewriterForArabic = Config.Bind("UI", "UseRtlTypewriterForArabic", true, "Use an RTL-safe dialogue mode for Arabic and other RTL translations by showing completed text immediately.");
+        activeTranslationUsesRtlFormatting = IsRtlTranslationFile(translationFile.Value);
 
         var pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? Paths.PluginPath;
         var translationsDir = Path.Combine(pluginDir, "translations");
@@ -76,6 +82,7 @@ public sealed class Plugin : BaseUnityPlugin
         PatchDayStatsMethods(harmony);
         log.LogInfo($"{PluginName} {PluginVersion} loaded with {Labels.Count} labels");
         log.LogInfo($"Labels path: {labelsPath}");
+        log.LogInfo($"RTL formatting enabled for selected translation: {activeTranslationUsesRtlFormatting}");
     }
 
     private void Update()
@@ -159,6 +166,60 @@ public sealed class Plugin : BaseUnityPlugin
             .Replace("\\n", "\n")
             .Replace("\\r", "\r")
             .Replace("\\t", "\t");
+    }
+
+    private static bool IsRtlTranslationFile(string path)
+    {
+        var fileName = Path.GetFileNameWithoutExtension(path ?? string.Empty);
+        var separator = fileName.LastIndexOf('.');
+        if (separator < 0 || separator == fileName.Length - 1)
+        {
+            return false;
+        }
+
+        var languageCode = fileName.Substring(separator + 1);
+        return string.Equals(languageCode, "ar", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(languageCode, "fa", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(languageCode, "he", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(languageCode, "ur", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ApplyRtlFormatting(string value)
+    {
+        if (!activeTranslationUsesRtlFormatting || string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        try
+        {
+            // Travellers Rest ships I2 Localization's Arabic shaping and bidi
+            // implementation. Resolve it once and reuse it for every label.
+            if (!rtlFixLookupComplete)
+            {
+                rtlFixLookupComplete = true;
+                var localizationType = AccessTools.TypeByName("I2.Loc.LocalizationManager");
+                var method = AccessTools.Method(localizationType, "ApplyRTLfix", new[] { typeof(string), typeof(int), typeof(bool) });
+                if (method != null)
+                {
+                    rtlFixMethod = (Func<string, int, bool, string>)Delegate.CreateDelegate(
+                        typeof(Func<string, int, bool, string>), method);
+                    log.LogInfo("I2 RTL formatter found; Arabic translation formatting is enabled.");
+                }
+                else
+                {
+                    log.LogWarning("I2 RTL formatter was not found; Arabic text will use the game's default formatting.");
+                }
+            }
+
+            var fixedValue = rtlFixMethod?.Invoke(value, 0, true);
+            return string.IsNullOrEmpty(fixedValue) ? value : fixedValue;
+        }
+        catch (Exception exception)
+        {
+            log.LogWarning($"Could not apply RTL formatting: {exception.Message}");
+            return value;
+        }
     }
 
     private static string EncodeValue(string value)
@@ -442,6 +503,8 @@ public sealed class Plugin : BaseUnityPlugin
         if (Labels.TryGetValue(term, out var replacement))
         {
             log.LogInfo($"Dialogue translation matched: {term}");
+            // Keep Dialogue System tags logical until it resolves gender and
+            // other dynamic values. RTL formatting happens on the final UI text.
             subtitle.dialogueEntry.currentLocalizedDialogueText = replacement;
             subtitle.formattedText = PixelCrushers.DialogueSystem.FormattedText.Parse(replacement, null);
         }
@@ -512,7 +575,7 @@ public sealed class Plugin : BaseUnityPlugin
     {
         if (enableTranslationOverrides.Value && TryGetCategoryLabelOverride(term, out var categoryReplacement))
         {
-            result = categoryReplacement;
+            result = ApplyRtlFormatting(categoryReplacement);
             DumpObservedTerm(term, result);
             return;
         }
@@ -521,7 +584,7 @@ public sealed class Plugin : BaseUnityPlugin
             (string.Equals(term, "hForHours", StringComparison.Ordinal) || string.Equals(term, "mForMins", StringComparison.Ordinal));
         if (enableTranslationOverrides.Value && !useBuiltInDayStatsTerm && TryGetLabelOverride(term, out var replacement))
         {
-            result = replacement;
+            result = ApplyRtlFormatting(replacement);
         }
 
         DumpObservedTerm(term, result);
@@ -615,6 +678,132 @@ public sealed class Plugin : BaseUnityPlugin
         if (panel?.portraitName != null)
         {
             panel.portraitName.text = replacement;
+        }
+    }
+
+    private static void ApplySubtitlePanelRtlFormatting(PixelCrushers.DialogueSystem.StandardUISubtitlePanel panel)
+    {
+        if (!activeTranslationUsesRtlFormatting || panel?.subtitleText == null)
+        {
+            return;
+        }
+
+        // This is intentionally applied after SetSubtitleTextContent has
+        // resolved [PlayerGender=...], [SinglePlayer=...], and other tags.
+        var renderedText = panel.subtitleText.text;
+        if (!string.IsNullOrEmpty(renderedText))
+        {
+            panel.subtitleText.text = ApplyRtlFormatting(renderedText);
+        }
+    }
+
+    private static void ConfigureSubtitlePanelRtlTypewriter(PixelCrushers.DialogueSystem.StandardUISubtitlePanel panel)
+    {
+        if (!activeTranslationUsesRtlFormatting || !useRtlTypewriterForArabic.Value || panel == null)
+        {
+            return;
+        }
+
+        try
+        {
+            var typewriter = panel.GetTypewriter();
+            if (typewriter == null)
+            {
+                return;
+            }
+
+            var rightToLeftField = AccessTools.Field(typewriter.GetType(), "rightToLeft");
+            if (rightToLeftField != null)
+            {
+                rightToLeftField.SetValue(typewriter, true);
+            }
+            else
+            {
+                log.LogWarning("The dialogue typewriter has no rightToLeft field; Arabic text will use the default typing direction.");
+            }
+        }
+        catch (Exception exception)
+        {
+            log.LogWarning($"Could not configure the Arabic dialogue typewriter: {exception.Message}");
+        }
+    }
+
+    [HarmonyPatch]
+    private static class RtlTypewriterUtilityPatch
+    {
+        private static MethodBase TargetMethod()
+        {
+            return AccessTools.Method(
+                typeof(PixelCrushers.DialogueSystem.TypewriterUtility),
+                "StartTyping",
+                new[] { typeof(PixelCrushers.UITextField), typeof(string), typeof(int) });
+        }
+
+        private static bool Prefix(PixelCrushers.UITextField textField, string text)
+        {
+            if (!activeTranslationUsesRtlFormatting || !useRtlTypewriterForArabic.Value || textField == null)
+            {
+                return true;
+            }
+
+            try
+            {
+                // This common entry point is used by both Unity UI and
+                // TextMeshPro typewriters. The game's TextMeshPro effect does
+                // not implement rightToLeft, so leave the formatted text
+                // visible instead of starting a misleading LTR coroutine.
+                textField.text = text ?? string.Empty;
+                return false;
+            }
+            catch (Exception exception)
+            {
+                log.LogWarning($"Could not use the RTL-safe TextMeshPro dialogue mode: {exception.Message}");
+                return true;
+            }
+        }
+    }
+
+    [HarmonyPatch]
+    private static class RtlTextAnimatorPatch
+    {
+        private static MethodBase TargetMethod()
+        {
+            var playerType = AccessTools.TypeByName("Febucci.UI.Core.TAnimPlayerBase");
+            return AccessTools.Method(playerType, "ShowText", new[] { typeof(string) });
+        }
+
+        private static bool Prefix(object __instance, string text)
+        {
+            if (!activeTranslationUsesRtlFormatting || !useRtlTypewriterForArabic.Value || __instance == null)
+            {
+                return true;
+            }
+
+            try
+            {
+                // TextAnimator is a separate typewriter system used by the
+                // game's dialogue panel. Its ShowText method starts its own
+                // coroutine, so bypass it and ask TextAnimator to show the
+                // already formatted text immediately.
+                var playerType = __instance.GetType().BaseType;
+                var animatorProperty = AccessTools.Property(playerType, "textAnimator");
+                var animator = animatorProperty?.GetValue(__instance, null);
+                if (animator == null)
+                {
+                    return true;
+                }
+
+                var animatorType = animator.GetType();
+                var setText = AccessTools.Method(animatorType, "SetText", new[] { typeof(string), typeof(bool) });
+                setText?.Invoke(animator, new object[] { text ?? string.Empty, false });
+                AccessTools.Property(animatorType, "firstVisibleCharacter")?.SetValue(animator, 0, null);
+                return false;
+            }
+            catch (Exception exception)
+            {
+                log.LogWarning($"Could not use the RTL-safe TextAnimator dialogue mode: {exception.Message}");
+                return true;
+            }
         }
     }
 
@@ -930,7 +1119,16 @@ public sealed class Plugin : BaseUnityPlugin
     {
         ApplySubtitleTranslation(__instance?.currentSubtitle);
         ApplySpeakerDisplayName(__instance?.currentSubtitle, __instance);
+        ApplySubtitlePanelRtlFormatting(__instance);
         DumpObservedSubtitle("StandardUISubtitlePanel.SetSubtitleTextContent", __instance?.currentSubtitle);
+    }
+
+    [HarmonyPrefix]
+    [HarmonyPatch(typeof(PixelCrushers.DialogueSystem.StandardUISubtitlePanel), "SetSubtitleTextContent")]
+    private static void StandardUISubtitlePanel_SetSubtitleTextContent_Prefix(PixelCrushers.DialogueSystem.StandardUISubtitlePanel __instance)
+    {
+        // Set this before the game starts its typing coroutine.
+        ConfigureSubtitlePanelRtlTypewriter(__instance);
     }
 
     [HarmonyPostfix]

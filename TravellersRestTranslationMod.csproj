@@ -5,7 +5,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>TravellersRestTranslationMod</AssemblyName>
     <RootNamespace>TravellersRestTranslationMod</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.1.2</Version>
     <ImplicitUsings>disable</ImplicitUsings>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <GameDir Condition="'$(GameDir)' == ''">F:\SteamLibrary\steamapps\common\Travellers Rest\Windows</GameDir>
@@ -42,6 +42,36 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Decompiled investigation files are reference material, not build sources. -->
+    <Compile Remove="_decompiled\**" />
+    <EmbeddedResource Remove="_decompiled\**" />
+    <None Remove="_decompiled\**" />
+    <!-- Nested probe build outputs must not be picked up as source files. -->
+    <Compile Remove="**\obj\**" />
+    <EmbeddedResource Remove="**\obj\**" />
+    <None Remove="**\obj\**" />
+    <!-- Other plugins and reverse-engineering probes are separate projects. -->
+    <Compile Remove="src\TravellersRestRecipePin\**" />
+    <EmbeddedResource Remove="src\TravellersRestRecipePin\**" />
+    <None Remove="src\TravellersRestRecipePin\**" />
+    <Compile Remove="src\TrFavProbe\**" />
+    <Compile Remove="src\TrGroupProbe\**" />
+    <Compile Remove="src\TrItemDump\**" />
+    <Compile Remove="src\TrLangProbe\**" />
+    <Compile Remove="src\TrRecipeDump\**" />
+    <Compile Remove="src\TrRecipeProbe\**" />
+    <EmbeddedResource Remove="src\TrFavProbe\**" />
+    <EmbeddedResource Remove="src\TrGroupProbe\**" />
+    <EmbeddedResource Remove="src\TrItemDump\**" />
+    <EmbeddedResource Remove="src\TrLangProbe\**" />
+    <EmbeddedResource Remove="src\TrRecipeDump\**" />
+    <EmbeddedResource Remove="src\TrRecipeProbe\**" />
+    <None Remove="src\TrFavProbe\**" />
+    <None Remove="src\TrGroupProbe\**" />
+    <None Remove="src\TrItemDump\**" />
+    <None Remove="src\TrLangProbe\**" />
+    <None Remove="src\TrRecipeDump\**" />
+    <None Remove="src\TrRecipeProbe\**" />
     <!-- The utility mod is a separate project and must not be compiled into the translation DLL. -->
     <Compile Remove="src\TravellersRestEmployeeRefresh\**" />
     <EmbeddedResource Remove="src\TravellersRestEmployeeRefresh\**" />

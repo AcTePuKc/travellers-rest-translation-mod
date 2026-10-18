@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[A-Za-z0-9_-]+$')]
     [string]$LanguageCode,
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.1.2",
     [string]$OutputDir = "dist"
 )
 
@@ -20,8 +20,10 @@ $packageRoot = Join-Path $stage "BepInEx\plugins\TravellersRest Translation"
 $pluginSource = Join-Path $repoRoot "plugin\TravellersRestTranslationMod.dll"
 $translationSource = Join-Path $repoRoot "translations\labels.$LanguageCode.txt"
 $categoryLabelsSource = Join-Path $repoRoot "translations\category-labels.$LanguageCode.txt"
+$timeSuffixSource = Join-Path $repoRoot "translations\time-suffix.$LanguageCode.txt"
 $translationTarget = Join-Path $packageRoot "translations\labels.$LanguageCode.txt"
 $categoryLabelsTarget = Join-Path $packageRoot "translations\category-labels.$LanguageCode.txt"
+$timeSuffixTarget = Join-Path $packageRoot "translations\time-suffix.$LanguageCode.txt"
 $configRoot = Join-Path $stage "BepInEx\config"
 $zipPath = Join-Path $repoRoot "$OutputDir\TravellersRestTranslationMod-$Version-$LanguageCode.zip"
 
@@ -41,6 +43,9 @@ Copy-Item -LiteralPath $pluginSource -Destination $packageRoot -Force
 Copy-Item -LiteralPath $translationSource -Destination $translationTarget -Force
 if (Test-Path -LiteralPath $categoryLabelsSource -PathType Leaf) {
     Copy-Item -LiteralPath $categoryLabelsSource -Destination $categoryLabelsTarget -Force
+}
+if (Test-Path -LiteralPath $timeSuffixSource -PathType Leaf) {
+    Copy-Item -LiteralPath $timeSuffixSource -Destination $timeSuffixTarget -Force
 }
 
 $config = @"
@@ -68,6 +73,11 @@ CategoryLabelsFile = category-labels.$LanguageCode.txt
 # Setting type: Boolean
 # Default value: false
 UseBuiltInDayStatsTimeUnits = false
+
+## Use an RTL-safe dialogue mode for Arabic and other RTL translations by showing completed text immediately.
+# Setting type: Boolean
+# Default value: true
+UseRtlTypewriterForArabic = true
 
 [Debug]
 

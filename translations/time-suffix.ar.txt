@@ -1,0 +1,5 @@
+# Day Stats time suffixes extracted from the Arabic game localization.
+# The current loader reads these keys from labels.ar.txt when
+# UseBuiltInDayStatsTimeUnits = false; this file is kept as a separate reference.
+hForHours=س
+mForMins=د
