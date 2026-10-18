@@ -41,6 +41,8 @@ public sealed class Plugin : BaseUnityPlugin
     private static bool activeTranslationUsesRtlFormatting;
     private static bool rtlFixLookupComplete;
     private static Func<string, int, bool, string> rtlFixMethod;
+    private static bool rtlTypewriterUtilityLogged;
+    private static bool rtlTextAnimatorLogged;
     private static string dumpPath;
     private static string itemDumpPath;
     private static string dialogueDatabaseDumpPath;
@@ -79,6 +81,7 @@ public sealed class Plugin : BaseUnityPlugin
 
         var harmony = new Harmony(PluginGuid);
         harmony.PatchAll(typeof(Plugin));
+        PatchRtlTypewriterMethods(harmony);
         PatchDayStatsMethods(harmony);
         log.LogInfo($"{PluginName} {PluginVersion} loaded with {Labels.Count} labels");
         log.LogInfo($"Labels path: {labelsPath}");
@@ -728,15 +731,16 @@ public sealed class Plugin : BaseUnityPlugin
         }
     }
 
-    [HarmonyPatch]
     private static class RtlTypewriterUtilityPatch
     {
-        private static MethodBase TargetMethod()
+        internal static MethodBase TargetMethod()
         {
-            return AccessTools.Method(
+            var method = AccessTools.Method(
                 typeof(PixelCrushers.DialogueSystem.TypewriterUtility),
                 "StartTyping",
                 new[] { typeof(PixelCrushers.UITextField), typeof(string), typeof(int) });
+            log?.LogInfo($"RTL TypewriterUtility target: {(method == null ? "NOT FOUND" : method.FullDescription())}");
+            return method;
         }
 
         private static bool Prefix(PixelCrushers.UITextField textField, string text)
@@ -744,6 +748,12 @@ public sealed class Plugin : BaseUnityPlugin
             if (!activeTranslationUsesRtlFormatting || !useRtlTypewriterForArabic.Value || textField == null)
             {
                 return true;
+            }
+
+            if (!rtlTypewriterUtilityLogged)
+            {
+                rtlTypewriterUtilityLogged = true;
+                log.LogInfo("RTL TypewriterUtility prefix intercepted dialogue typing.");
             }
 
             try
@@ -763,13 +773,18 @@ public sealed class Plugin : BaseUnityPlugin
         }
     }
 
-    [HarmonyPatch]
     private static class RtlTextAnimatorPatch
     {
-        private static MethodBase TargetMethod()
+        internal static MethodBase TargetMethod()
         {
-            var playerType = AccessTools.TypeByName("Febucci.UI.Core.TAnimPlayerBase");
-            return AccessTools.Method(playerType, "ShowText", new[] { typeof(string) });
+            var runtimeAssembly = FindOrLoadAssembly("Febucci.TextAnimator.Runtime");
+            var playerType = runtimeAssembly?.GetType("Febucci.UI.TextAnimatorPlayer")
+                ?? runtimeAssembly?.GetType("Febucci.UI.Core.TAnimPlayerBase")
+                ?? AccessTools.TypeByName("Febucci.UI.TextAnimatorPlayer")
+                ?? AccessTools.TypeByName("Febucci.UI.Core.TAnimPlayerBase");
+            var method = AccessTools.Method(playerType, "ShowText", new[] { typeof(string) });
+            log?.LogInfo($"RTL TextAnimator target: {(method == null ? "NOT FOUND" : method.FullDescription())}");
+            return method;
         }
 
         private static bool Prefix(object __instance, string text)
@@ -779,15 +794,22 @@ public sealed class Plugin : BaseUnityPlugin
                 return true;
             }
 
+            if (!rtlTextAnimatorLogged)
+            {
+                rtlTextAnimatorLogged = true;
+                log.LogInfo("RTL TextAnimator prefix intercepted dialogue typing.");
+            }
+
             try
             {
                 // TextAnimator is a separate typewriter system used by the
                 // game's dialogue panel. Its ShowText method starts its own
                 // coroutine, so bypass it and ask TextAnimator to show the
                 // already formatted text immediately.
-                var playerType = __instance.GetType().BaseType;
+                var playerType = AccessTools.TypeByName("Febucci.UI.Core.TAnimPlayerBase") ?? __instance.GetType();
                 var animatorProperty = AccessTools.Property(playerType, "textAnimator");
-                var animator = animatorProperty?.GetValue(__instance, null);
+                var animatorField = AccessTools.Field(playerType, "textAnimator");
+                var animator = animatorProperty?.GetValue(__instance, null) ?? animatorField?.GetValue(__instance);
                 if (animator == null)
                 {
                     return true;
@@ -804,6 +826,60 @@ public sealed class Plugin : BaseUnityPlugin
                 log.LogWarning($"Could not use the RTL-safe TextAnimator dialogue mode: {exception.Message}");
                 return true;
             }
+        }
+    }
+
+    private static void PatchRtlTypewriterMethods(Harmony harmony)
+    {
+        PatchRtlMethod(
+            harmony,
+            "TypewriterUtility",
+            RtlTypewriterUtilityPatch.TargetMethod(),
+            AccessTools.Method(typeof(RtlTypewriterUtilityPatch), "Prefix"));
+        PatchRtlMethod(
+            harmony,
+            "TextAnimator",
+            RtlTextAnimatorPatch.TargetMethod(),
+            AccessTools.Method(typeof(RtlTextAnimatorPatch), "Prefix"));
+    }
+
+    private static void PatchRtlMethod(Harmony harmony, string name, MethodBase target, MethodInfo prefix)
+    {
+        if (target == null || prefix == null)
+        {
+            log.LogWarning($"RTL {name} patch was not applied because its target or prefix was missing.");
+            return;
+        }
+
+        try
+        {
+            harmony.Patch(target, prefix: new HarmonyMethod(prefix));
+            log.LogInfo($"RTL {name} patch applied explicitly.");
+        }
+        catch (Exception exception)
+        {
+            log.LogWarning($"Could not apply RTL {name} patch: {exception.Message}");
+        }
+    }
+
+    private static Assembly FindOrLoadAssembly(string name)
+    {
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (string.Equals(assembly.GetName().Name, name, StringComparison.Ordinal))
+            {
+                return assembly;
+            }
+        }
+
+        try
+        {
+            return Assembly.Load(name);
+        }
+        catch (Exception exception)
+        {
+            log?.LogWarning($"Could not load {name}: {exception.Message}");
+            return null;
         }
     }
 
