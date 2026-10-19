@@ -100,6 +100,17 @@ UseRtlTypewriterForArabic = true
 
 When `labels.ar.txt` is selected, the loader automatically applies the game's built-in I2 Arabic shaping and right-to-left formatting. `UseRtlTypewriterForArabic = true` uses an RTL-safe mode that shows completed dialogue immediately, because the game's TextMeshPro and Febucci TextAnimator typewriter paths do not support RTL typing correctly. Set it to `false` to keep the game's default typing animation while retaining RTL text formatting. The game does not mirror every panel layout, and a few hard-coded labels such as `Mods` may remain in English.
 
+### Arabic release known issues
+
+This release is usable, but Arabic support is still an active compatibility layer over several independent game UI systems. The following are known limitations:
+
+- The small new-quest notification can still use the game's narrow toast layout. Its text may wrap too early, disappear quickly, or appear detached from the frame.
+- Some short side bubbles may wrap more narrowly than the original English layout. Main dialogue, tutorial panels, tooltips, and keyboard instructions are the better-tested paths.
+- The game's shake/wiggle text effects are currently removed for RTL safety, so those lines appear static rather than animated.
+- A few fixed or dynamically generated labels may remain in English until their runtime localization path is identified.
+
+These issues do not affect save files. If reporting a problem, include a screenshot and the current `BepInEx/LogOutput.log` so the affected UI system can be identified.
+
 ### Day Stats time units and language testing
 
 The Day Stats service-time formatter in the game does not use the existing `hForHours` and `mForMins` localization keys. The mod provides an optional workaround for this.

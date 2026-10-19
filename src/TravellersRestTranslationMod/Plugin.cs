@@ -9,6 +9,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
+using TMPro;
 using UnityEngine;
 
 namespace TravellersRestTranslationMod;
@@ -18,7 +20,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "actepukc.travellersrest.translation";
     public const string PluginName = "Travellers Rest Translation Loader";
-    public const string PluginVersion = "0.1.2";
+    public const string PluginVersion = "0.1.4";
 
     private static readonly Dictionary<string, string> Labels = new Dictionary<string, string>(StringComparer.Ordinal);
     private static readonly Dictionary<string, string> CategoryLabels = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -38,9 +40,13 @@ public sealed class Plugin : BaseUnityPlugin
     private static ConfigEntry<string> categoryLabelsFile;
     private static ConfigEntry<bool> useBuiltInDayStatsTimeUnits;
     private static ConfigEntry<bool> useRtlTypewriterForArabic;
+    private static ConfigEntry<bool> alignRtlSubtitlesRight;
     private static bool activeTranslationUsesRtlFormatting;
     private static bool rtlFixLookupComplete;
     private static Func<string, int, bool, string> rtlFixMethod;
+    private static bool gameTagResolverLookupComplete;
+    private static MethodInfo gameTagResolverMethod;
+    private static bool genericUiTagFallbackLogged;
     private static bool rtlTypewriterUtilityLogged;
     private static bool rtlTextAnimatorLogged;
     private static string dumpPath;
@@ -63,6 +69,7 @@ public sealed class Plugin : BaseUnityPlugin
         categoryLabelsFile = Config.Bind("General", "CategoryLabelsFile", "category-labels.bg.txt", "Optional fixed labels for employee category tabs.");
         useBuiltInDayStatsTimeUnits = Config.Bind("UI", "UseBuiltInDayStatsTimeUnits", true, "Read hForHours and mForMins from the game's currently selected language.");
         useRtlTypewriterForArabic = Config.Bind("UI", "UseRtlTypewriterForArabic", true, "Use an RTL-safe dialogue mode for Arabic and other RTL translations by showing completed text immediately.");
+        alignRtlSubtitlesRight = Config.Bind("UI", "AlignRtlSubtitlesRight", false, "Experimental: right-align Arabic and other RTL dialogue subtitles while keeping the game's I2 text formatting.");
         activeTranslationUsesRtlFormatting = IsRtlTranslationFile(translationFile.Value);
 
         var pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? Paths.PluginPath;
@@ -187,6 +194,292 @@ public sealed class Plugin : BaseUnityPlugin
             string.Equals(languageCode, "ur", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static string ResolveGenericUiTags(string value)
+    {
+        if (string.IsNullOrEmpty(value) ||
+            !ContainsGenericGameTags(value))
+        {
+            return value;
+        }
+
+        // Resolve the translation's branch tags before the game's own helper
+        // sees them. In some generic UI paths that helper replaces the less
+        // common tags (NPC/employee genders and SinglePlayer) with @@...@@
+        // markers when the surrounding UI state is not initialized yet.
+        var fallbackValue = ResolveFallbackRichTextTags(ResolveFallbackGameTags(value));
+
+        try
+        {
+            if (!gameTagResolverLookupComplete)
+            {
+                gameTagResolverLookupComplete = true;
+                var inputUtilsType = AccessTools.TypeByName("InputUtils");
+                gameTagResolverMethod = AccessTools.Method(
+                    inputUtilsType,
+                    "JNBIICKAGCP",
+                    new[] { typeof(int), typeof(string), typeof(bool) });
+                log.LogInfo(gameTagResolverMethod == null
+                    ? "Generic UI game-tag resolver was not found."
+                    : "Generic UI game-tag resolver found; PlayerGender/ControllerType tags will use the game's resolver.");
+            }
+
+            if (gameTagResolverMethod == null)
+            {
+                return fallbackValue;
+            }
+
+            // Feed the game's resolver our cleaned value. This keeps the
+            // keyboard/controller fallback reliable while still allowing the
+            // game to turn tags such as [Red=...] into rich-text colors.
+            var resolved = gameTagResolverMethod.Invoke(null, new object[] { 0, fallbackValue, false }) as string;
+            if (!string.IsNullOrEmpty(resolved) &&
+                resolved.IndexOf("@@", StringComparison.Ordinal) < 0)
+            {
+                return ResolveFallbackGameTags(resolved);
+            }
+
+            return fallbackValue;
+        }
+        catch (Exception exception)
+        {
+            if (!genericUiTagFallbackLogged)
+            {
+                genericUiTagFallbackLogged = true;
+                log.LogWarning($"Game tag resolver was unavailable for this UI state; using the PlayerGender fallback: {exception.GetBaseException().Message}");
+            }
+
+            return fallbackValue;
+        }
+    }
+
+    private static bool ContainsGenericGameTags(string value)
+    {
+        return value.IndexOf("[PlayerGender", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[NPCGender", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[BartenderGender", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[BouncerGender", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[HouseKeeperGender", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[WaiterGender", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[SinglePlayer", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[ControllerType", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[Action", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[Red", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[Brown", StringComparison.Ordinal) >= 0 ||
+            value.IndexOf("[Grey", StringComparison.Ordinal) >= 0;
+    }
+
+    private static string ResolveFallbackGameTags(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        if (value.IndexOf("[PlayerGender", StringComparison.Ordinal) >= 0)
+        {
+            var female = IsCurrentPlayerFemale();
+            value = Regex.Replace(
+                value,
+                @"\[PlayerGender\s*[:=]\s*([^\[\]]*)\]",
+                match =>
+                {
+                    var choices = match.Groups[1].Value.Split(new[] { '/' }, 2);
+                    if (choices.Length < 2)
+                    {
+                        return match.Value;
+                    }
+
+                    return choices[female ? 1 : 0];
+                });
+        }
+
+        // These branches are used by generic tutorial/help/pop-up text. The
+        // first branch is the safe default for NPC/staff gender tags when the
+        // game has not exposed the relevant actor state to this hook yet.
+        value = Regex.Replace(
+            value,
+            @"\[(?:NPCGender|BartenderGender|BouncerGender|HouseKeeperGender|WaiterGender|SinglePlayer)\s*[:=]\s*([^\[\]]*)\]",
+            match => match.Groups[1].Value.Split(new[] { '/' }, 2)[0]);
+
+        // ControllerType and Action tags are sometimes written with ':' and
+        // sometimes with '='. They can also contain nested tags, so a simple
+        // regex cannot reliably find their closing bracket. Resolve the
+        // outer tag while preserving the readable keyboard branch.
+        value = ReplaceNestedGameTag(value, "ControllerType", SelectKeyboardControllerBranch);
+        value = ReplaceNestedGameTag(value, "Action", content =>
+        {
+            var label = ResolveFallbackActionName(content);
+            return string.Equals(label, content.Trim(), StringComparison.Ordinal)
+                ? label : $"<color=#9F253D>{label}</color>";
+        });
+
+        return value;
+    }
+
+    private static string ResolveFallbackRichTextTags(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        // Normalize bracket colors to TMP markup before RTL processing.
+        // Red matches the translation's existing emphasis; Brown and Grey
+        // are fallback palette values, not verified game palette constants.
+        value = ReplaceNestedGameTag(value, "Red", content =>
+            $"<color=#9F253D>{ResolveFallbackGameTags(content)}</color>");
+        value = ReplaceNestedGameTag(value, "Brown", content =>
+            $"<color=#8B5A3C>{ResolveFallbackGameTags(content)}</color>");
+        value = ReplaceNestedGameTag(value, "Grey", content =>
+            $"<color=#808080>{ResolveFallbackGameTags(content)}</color>");
+        return value;
+    }
+
+    private static string ResolveFallbackActionName(string content)
+    {
+        var action = content.Trim();
+        switch (action)
+        {
+            case "WASD":
+                // I2 reverses the Latin run while applying Arabic bidi. Feed
+                // it the inverse so the player sees W / S / A / D.
+                return "D / A / S / W";
+            case "SprintHoldAction":
+                return "Left Shift";
+            case "Interact":
+            case "UIInteract":
+                return "E";
+            case "Select":
+            case "UIAddRemove":
+                return "Q";
+            case "OpenInventory":
+                return "I";
+            case "Pause":
+                return "ESC";
+            case "BuildMode":
+                return "B";
+            case "Start":
+                return "Enter";
+            case "Objective":
+                return "?";
+            default:
+                return action;
+        }
+    }
+
+    private static string ReplaceNestedGameTag(string value, string tagName, Func<string, string> replacement)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        var prefix = "[" + tagName;
+        var cursor = 0;
+        while (cursor < value.Length)
+        {
+            var start = value.IndexOf(prefix, cursor, StringComparison.Ordinal);
+            if (start < 0)
+            {
+                break;
+            }
+
+            var afterName = start + prefix.Length;
+            if (afterName >= value.Length ||
+                (value[afterName] != ':' && value[afterName] != '=' && !char.IsWhiteSpace(value[afterName])))
+            {
+                cursor = afterName;
+                continue;
+            }
+
+            var openingEnd = value.IndexOfAny(new[] { ':', '=' }, afterName);
+            if (openingEnd < 0)
+            {
+                break;
+            }
+
+            var depth = 1;
+            var end = openingEnd + 1;
+            while (end < value.Length && depth > 0)
+            {
+                if (value[end] == '[')
+                {
+                    depth++;
+                }
+                else if (value[end] == ']')
+                {
+                    depth--;
+                }
+                end++;
+            }
+
+            if (depth != 0)
+            {
+                break;
+            }
+
+            var content = value.Substring(openingEnd + 1, end - openingEnd - 2);
+            var resolved = replacement(content);
+            value = value.Substring(0, start) + resolved + value.Substring(end);
+            cursor = start + resolved.Length;
+        }
+
+        return value;
+    }
+
+    private static string SelectKeyboardControllerBranch(string content)
+    {
+        var branch = SplitTopLevel(content, ',');
+        if (branch.Length > 1)
+        {
+            return ResolveFallbackGameTags(branch[0]);
+        }
+
+        branch = SplitTopLevel(content, '/');
+        return ResolveFallbackGameTags(branch[0]);
+    }
+
+    private static string[] SplitTopLevel(string value, char separator)
+    {
+        var depth = 0;
+        for (var index = 0; index < value.Length; index++)
+        {
+            if (value[index] == '[')
+            {
+                depth++;
+            }
+            else if (value[index] == ']')
+            {
+                depth = Math.Max(0, depth - 1);
+            }
+            else if (value[index] == separator && depth == 0)
+            {
+                return new[] { value.Substring(0, index), value.Substring(index + 1) };
+            }
+        }
+
+        return new[] { value };
+    }
+
+    private static bool IsCurrentPlayerFemale()
+    {
+        try
+        {
+            var gameManagerType = AccessTools.TypeByName("GameManager");
+            var gameManager = AccessTools.Property(gameManagerType, "HMHAOHPJKFK")?.GetValue(null, null);
+            var saveData = AccessTools.Property(gameManagerType, "JGBEDDOMBFH")?.GetValue(gameManager, null);
+            var characterSave = AccessTools.Field(saveData?.GetType(), "characterSave")?.GetValue(saveData);
+            var gender = AccessTools.Field(characterSave?.GetType(), "gender")?.GetValue(characterSave);
+            return string.Equals(gender?.ToString(), "Female", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            // The first choice is the game's male branch, which is also the
+            // safe default while a save is still loading.
+            return false;
+        }
+    }
+
     private static string ApplyRtlFormatting(string value)
     {
         if (!activeTranslationUsesRtlFormatting || string.IsNullOrEmpty(value))
@@ -215,7 +508,8 @@ public sealed class Plugin : BaseUnityPlugin
                 }
             }
 
-            var fixedValue = rtlFixMethod?.Invoke(value, 0, true);
+            var fixedValue = rtlFixMethod == null ? value :
+                RtlRichText.Format(value, text => rtlFixMethod(text, 0, true));
             return string.IsNullOrEmpty(fixedValue) ? value : fixedValue;
         }
         catch (Exception exception)
@@ -223,6 +517,61 @@ public sealed class Plugin : BaseUnityPlugin
             log.LogWarning($"Could not apply RTL formatting: {exception.Message}");
             return value;
         }
+    }
+
+    [ThreadStatic] private static bool measuringRtlText;
+
+    // Shared by TextMeshProUGUI, TextMeshPro, SetText and GetTextInfo.
+    // Work before TMP builds character indices and before TextAnimator caches
+    // them, not by moving vertices after layout has already happened.
+    [HarmonyPrefix]
+    [HarmonyPatch(typeof(TMP_Text), "PopulateTextBackingArray", new[] { typeof(string), typeof(int), typeof(int) })]
+    private static void TMP_PopulateTextBackingArray_Prefix(TMP_Text __instance,
+        ref string sourceText, ref int start, ref int length)
+    {
+        if (measuringRtlText || !activeTranslationUsesRtlFormatting || string.IsNullOrEmpty(sourceText) ||
+            start != 0 || length != sourceText.Length || !__instance.enableWordWrapping ||
+            !Regex.IsMatch(sourceText, @"[\uFB50-\uFDFF\uFE70-\uFEFF]")) return;
+        float margins = __instance.margin.x + __instance.margin.z;
+        float width = __instance.rectTransform.rect.width - margins;
+        if (width <= 1 || __instance.font == null) return;
+        try
+        {
+            measuringRtlText = true;
+            string wrapped = RtlWordWrap.Wrap(sourceText, width - 0.5f,
+                candidate => __instance.GetPreferredValues(candidate, float.PositiveInfinity, float.PositiveInfinity).x - margins);
+            sourceText = wrapped;
+            length = wrapped.Length;
+            // Do not change centered buttons, names or other one-line labels.
+            if (wrapped.IndexOf('\n') >= 0)
+                __instance.horizontalAlignment = HorizontalAlignmentOptions.Right;
+        }
+        catch (Exception exception)
+        {
+            log.LogWarning($"Could not wrap Arabic text: {exception.Message}");
+        }
+        finally { measuringRtlText = false; }
+    }
+
+    [HarmonyPrefix]
+    [HarmonyPatch(typeof(PixelCrushers.DialogueSystem.StandardUIResponseButton), "set_text")]
+    private static void StandardUIResponseButton_Text_Prefix(ref string value)
+    {
+        if (activeTranslationUsesRtlFormatting && !string.IsNullOrEmpty(value) &&
+            Regex.IsMatch(value, @"[\u0600-\u06FF]") && !Regex.IsMatch(value, @"[\uFB50-\uFDFF\uFE70-\uFEFF]"))
+            value = ApplyRtlFormatting(ResolveFallbackRichTextTags(ResolveFallbackGameTags(value)));
+    }
+
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(PixelCrushers.DialogueSystem.StandardBarkUI), "Bark")]
+    private static void StandardBarkUI_Bark_Postfix(PixelCrushers.DialogueSystem.StandardBarkUI __instance)
+    {
+        if (!activeTranslationUsesRtlFormatting || __instance?.barkText == null) return;
+        var text = __instance.barkText.text;
+        // A reused subtitle can already be shaped; do not reverse it twice.
+        if (string.IsNullOrEmpty(text) || Regex.IsMatch(text, @"[\uFB50-\uFDFF\uFE70-\uFEFF]")) return;
+        __instance.barkText.text = ApplyRtlFormatting(
+            ResolveFallbackRichTextTags(ResolveFallbackGameTags(text)));
     }
 
     private static string EncodeValue(string value)
@@ -508,8 +857,11 @@ public sealed class Plugin : BaseUnityPlugin
             log.LogInfo($"Dialogue translation matched: {term}");
             // Keep Dialogue System tags logical until it resolves gender and
             // other dynamic values. RTL formatting happens on the final UI text.
-            subtitle.dialogueEntry.currentLocalizedDialogueText = replacement;
-            subtitle.formattedText = PixelCrushers.DialogueSystem.FormattedText.Parse(replacement, null);
+            var dialogueReplacement = activeTranslationUsesRtlFormatting
+                ? ResolveFallbackRichTextTags(ResolveFallbackGameTags(replacement))
+                : replacement;
+            subtitle.dialogueEntry.currentLocalizedDialogueText = dialogueReplacement;
+            subtitle.formattedText = PixelCrushers.DialogueSystem.FormattedText.Parse(dialogueReplacement, null);
         }
     }
 
@@ -574,11 +926,12 @@ public sealed class Plugin : BaseUnityPlugin
             ?.Title ?? string.Empty;
     }
 
-    private static void ApplyTranslationOverride(string term, ref string result)
+    private static void ApplyTranslationOverride(string term, ref string result, bool resolveGenericUiTags = false)
     {
         if (enableTranslationOverrides.Value && TryGetCategoryLabelOverride(term, out var categoryReplacement))
         {
-            result = ApplyRtlFormatting(categoryReplacement);
+            result = resolveGenericUiTags ? ResolveGenericUiTags(categoryReplacement) : categoryReplacement;
+            result = ApplyRtlFormatting(result);
             DumpObservedTerm(term, result);
             return;
         }
@@ -587,7 +940,8 @@ public sealed class Plugin : BaseUnityPlugin
             (string.Equals(term, "hForHours", StringComparison.Ordinal) || string.Equals(term, "mForMins", StringComparison.Ordinal));
         if (enableTranslationOverrides.Value && !useBuiltInDayStatsTerm && TryGetLabelOverride(term, out var replacement))
         {
-            result = ApplyRtlFormatting(replacement);
+            result = resolveGenericUiTags ? ResolveGenericUiTags(replacement) : replacement;
+            result = ApplyRtlFormatting(result);
         }
 
         DumpObservedTerm(term, result);
@@ -696,8 +1050,27 @@ public sealed class Plugin : BaseUnityPlugin
         var renderedText = panel.subtitleText.text;
         if (!string.IsNullOrEmpty(renderedText))
         {
+            // TextAnimator normally consumes these tags. If the RTL-safe
+            // immediate-display path bypasses that parser, do not expose a
+            // literal closing tag to the player.
+            renderedText = StripResidualAnimationTags(renderedText);
             panel.subtitleText.text = ApplyRtlFormatting(renderedText);
+            var textMeshPro = panel.subtitleText.textMeshProUGUI;
+            if (alignRtlSubtitlesRight.Value && textMeshPro != null)
+            {
+                textMeshPro.horizontalAlignment = HorizontalAlignmentOptions.Right;
+                log.LogInfo("Experimental right-aligned RTL subtitle layout applied.");
+            }
         }
+    }
+
+    private static string StripResidualAnimationTags(string value)
+    {
+        return Regex.Replace(
+            value ?? string.Empty,
+            @"</?(?:shake|bounce)(?:\s+[^>]*)?>",
+            string.Empty,
+            RegexOptions.IgnoreCase);
     }
 
     private static void ConfigureSubtitlePanelRtlTypewriter(PixelCrushers.DialogueSystem.StandardUISubtitlePanel panel)
@@ -1119,7 +1492,7 @@ public sealed class Plugin : BaseUnityPlugin
             return;
         }
 
-        ApplyTranslationOverride(Term, ref __result);
+        ApplyTranslationOverride(Term, ref __result, true);
     }
 
     [HarmonyPostfix]
@@ -1149,7 +1522,7 @@ public sealed class Plugin : BaseUnityPlugin
             return;
         }
 
-        ApplyTranslationOverride(__0, ref __result);
+        ApplyTranslationOverride(__0, ref __result, true);
     }
 
     [HarmonyPostfix]
