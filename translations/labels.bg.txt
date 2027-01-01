@@ -12408,3 +12408,4 @@ Items/item_name_3474=Стъклена риба
 Items/item_description_3474=Изключително прозрачна риба.
 Items/item_name_3475=Пръстенест октопод
 Items/item_description_3475=И въпреки това е необвързан.
+PlayerCantPayEmployees=Служителите няма да дойдат, нямам пари да им плащам!
